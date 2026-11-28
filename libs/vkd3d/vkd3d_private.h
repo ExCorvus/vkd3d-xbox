@@ -1099,7 +1099,9 @@ enum vkd3d_resource_flag
     VKD3D_RESOURCE_ZERO_INITIALIZED       = (1u << 8),
     VKD3D_RESOURCE_RETAINED_GPU_REFERENCE = (1u << 9),
     VKD3D_RESOURCE_COPY_QUEUE_COMPATIBLE  = (1u << 10),
-    VKD3D_RESOURCE_INPUT_ATTACHMENT       = (1u << 11)
+    VKD3D_RESOURCE_INPUT_ATTACHMENT       = (1u << 11),
+    /* vkd3d-xbox: a texture in rows on the caller's memory; its image and imported memory are its own. */
+    VKD3D_RESOURCE_XBOX_ON_MEMORY         = (1u << 12)
 };
 
 #define VKD3D_INVALID_TILE_INDEX (~0u)
@@ -1667,6 +1669,10 @@ HRESULT vkd3d_import_internal_buffer_memory(struct d3d12_device *device, VkBuffe
         void *host_address, VkDeviceSize size, struct vkd3d_device_memory_allocation *allocation);
 HRESULT vkd3d_xbox_set_heap_memory(ID3D12Device *device, vkd3d_xbox_heap_allocate_fn allocate,
         vkd3d_xbox_heap_release_fn release, void *context);
+HRESULT vkd3d_import_image_memory(struct d3d12_device *device, VkImage vk_image,
+        void *host_address, VkDeviceSize size, struct vkd3d_device_memory_allocation *allocation);
+HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *device, const D3D12_RESOURCE_DESC1 *desc,
+        void *address, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **resource);
 
 struct d3d12_descriptor_heap
 {
