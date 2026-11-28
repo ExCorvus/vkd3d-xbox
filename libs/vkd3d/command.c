@@ -27803,7 +27803,9 @@ bool vk_image_memory_barrier_for_initial_transition(const struct d3d12_resource 
 
     memset(barrier, 0, sizeof(*barrier));
     barrier->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-    barrier->oldLayout = (resource->flags & VKD3D_RESOURCE_ZERO_INITIALIZED) ?
+    /* vkd3d-xbox: a texture on the caller's memory keeps what the caller wrote there before its first use. */
+    barrier->oldLayout = (resource->flags & VKD3D_RESOURCE_XBOX_ON_MEMORY) ? VK_IMAGE_LAYOUT_PREINITIALIZED :
+            (resource->flags & VKD3D_RESOURCE_ZERO_INITIALIZED) ?
             VK_IMAGE_LAYOUT_ZERO_INITIALIZED_EXT : VK_IMAGE_LAYOUT_UNDEFINED;
     barrier->newLayout = vk_image_layout_from_d3d12_resource_state(NULL, resource, resource->initial_state);
     barrier->srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
