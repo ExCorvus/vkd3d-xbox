@@ -6989,6 +6989,15 @@ static inline uint32_t d3d12_resource_desc_default_alignment(const D3D12_RESOURC
            D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
 }
 
+/* vkd3d-xbox: the 16-bit depth with 8-bit stencil family. The public DXGI numbering has a gap from 116 to 129;
+ * the Xbox numbering puts this family there (public names: Microsoft's DirectXTex, DirectXTexP.h). They are kept
+ * as private constants so that the public header keeps the public numbering. 118 is the resource's own format
+ * (there is no typeless number for this family), 119 reads its depth part, 120 its stencil part. They map to
+ * VK_FORMAT_D16_UNORM_S8_UINT and to nothing else: a device without that format refuses them. */
+#define VKD3D_XBOX_FORMAT_D16_UNORM_S8_UINT     ((DXGI_FORMAT)118)
+#define VKD3D_XBOX_FORMAT_R16_UNORM_X8_TYPELESS ((DXGI_FORMAT)119)
+#define VKD3D_XBOX_FORMAT_X16_TYPELESS_G8_UINT  ((DXGI_FORMAT)120)
+
 static inline void vkd3d_get_depth_bias_representation(VkDepthBiasRepresentationInfoEXT *info,
         const struct d3d12_device *device, DXGI_FORMAT dsv_format)
 {
@@ -7000,7 +7009,8 @@ static inline void vkd3d_get_depth_bias_representation(VkDepthBiasRepresentation
     /* Checking only strongly typed formats should work here since we take the
      * format from the DSV or PSO desc, where typeless formats are not allowed */
     if (device->device_info.depth_bias_control_features.leastRepresentableValueForceUnormRepresentation &&
-            (dsv_format == DXGI_FORMAT_D16_UNORM || dsv_format == DXGI_FORMAT_D24_UNORM_S8_UINT))
+            (dsv_format == DXGI_FORMAT_D16_UNORM || dsv_format == DXGI_FORMAT_D24_UNORM_S8_UINT ||
+            dsv_format == VKD3D_XBOX_FORMAT_D16_UNORM_S8_UINT))
         info->depthBiasRepresentation = VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT;
 }
 
