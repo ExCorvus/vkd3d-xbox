@@ -152,6 +152,13 @@ static const struct vkd3d_format_footprint depth_stencil_copy_footprints[] =
     { DXGI_FORMAT_R8_TYPELESS, 1, 1, 1, 0, 0 },
 };
 
+/* vkd3d-xbox: the two planes of the 16-bit depth with 8-bit stencil family. */
+static const struct vkd3d_format_footprint depth16_stencil_copy_footprints[] =
+{
+    { DXGI_FORMAT_R16_TYPELESS, 1, 1, 2, 0, 0 },
+    { DXGI_FORMAT_R8_TYPELESS, 1, 1, 1, 0, 0 },
+};
+
 /* Each depth/stencil format is only compatible with itself in Vulkan. */
 static const struct vkd3d_format vkd3d_depth_stencil_formats[] =
 {
@@ -167,6 +174,12 @@ static const struct vkd3d_format vkd3d_depth_stencil_formats[] =
     {DXGI_FORMAT_X24_TYPELESS_G8_UINT,     VK_FORMAT_D24_UNORM_S8_UINT,  4,  1, 1, 1, STENCIL,       2, 0, false, depth_stencil_copy_footprints},
     {DXGI_FORMAT_R16_TYPELESS,             VK_FORMAT_D16_UNORM,          2,  1, 1, 1, DEPTH,         1, TYPELESS},
     {DXGI_FORMAT_R16_UNORM,                VK_FORMAT_D16_UNORM,          2,  1, 1, 1, DEPTH,         1},
+    /* vkd3d-xbox: 16-bit depth with 8-bit stencil (vkd3d_private.h). All three rows carry two planes, as the 24+8
+     * rows do, so that a view in 119 or 120 finds its row on a resource of format 118 whatever its flags. The byte
+     * count (2 + 1) follows the rule of the rows above; a two-plane format is copied by its footprints. */
+    {VKD3D_XBOX_FORMAT_D16_UNORM_S8_UINT,     VK_FORMAT_D16_UNORM_S8_UINT, 3, 1, 1, 1, DEPTH_STENCIL, 2, 0, false, depth16_stencil_copy_footprints},
+    {VKD3D_XBOX_FORMAT_R16_UNORM_X8_TYPELESS, VK_FORMAT_D16_UNORM_S8_UINT, 3, 1, 1, 1, DEPTH,         2, 0, false, depth16_stencil_copy_footprints},
+    {VKD3D_XBOX_FORMAT_X16_TYPELESS_G8_UINT,  VK_FORMAT_D16_UNORM_S8_UINT, 3, 1, 1, 1, STENCIL,       2, 0, false, depth16_stencil_copy_footprints},
 };
 #undef COLOR
 #undef DEPTH
@@ -1165,6 +1178,9 @@ bool is_valid_format(DXGI_FORMAT dxgi_format)
         return true;
     if (dxgi_format >= DXGI_FORMAT_P208 && dxgi_format <= DXGI_FORMAT_A4B4G4R4_UNORM)
         return true;
+    /* vkd3d-xbox: the 16-bit depth with 8-bit stencil family, in the gap of the public numbering. */
+    if (dxgi_format >= VKD3D_XBOX_FORMAT_D16_UNORM_S8_UINT && dxgi_format <= VKD3D_XBOX_FORMAT_X16_TYPELESS_G8_UINT)
+        return true;
     return false;
 }
 
@@ -1247,6 +1263,9 @@ const char *debug_dxgi_format(DXGI_FORMAT format)
         ENUM_NAME(DXGI_FORMAT_D24_UNORM_S8_UINT)
         ENUM_NAME(DXGI_FORMAT_R24_UNORM_X8_TYPELESS)
         ENUM_NAME(DXGI_FORMAT_X24_TYPELESS_G8_UINT)
+        ENUM_NAME(VKD3D_XBOX_FORMAT_D16_UNORM_S8_UINT)
+        ENUM_NAME(VKD3D_XBOX_FORMAT_R16_UNORM_X8_TYPELESS)
+        ENUM_NAME(VKD3D_XBOX_FORMAT_X16_TYPELESS_G8_UINT)
         ENUM_NAME(DXGI_FORMAT_R8G8_TYPELESS)
         ENUM_NAME(DXGI_FORMAT_R8G8_UNORM)
         ENUM_NAME(DXGI_FORMAT_R8G8_UINT)
