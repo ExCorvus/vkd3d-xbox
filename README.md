@@ -17,6 +17,9 @@ calls on to this library, which carries them out on Vulkan, as vkd3d-proton does
     SPIR-V from DXIL. *(Planned, not built yet.)*
 - **Descriptor heaps over existing memory:** a heap can be opened over memory the program already owns.
 - **Rectangle and quad lists:** the Xbox's rectangle and quad list topology types are taken as triangle pipelines.
+- **Depth formats 118 to 120:** the Xbox's 16-bit depth with 8-bit stencil (118, with 119 and 120 for its two
+  parts) is known and made as the card's own format of that kind (`VK_FORMAT_D16_UNORM_S8_UINT`). Nothing is
+  converted; a card without that format refuses.
 
 Licence: LGPL-2.1, as vkd3d-proton. All credit for vkd3d-proton goes to its authors; their README follows.
 # vkd3d-proton
