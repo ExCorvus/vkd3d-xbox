@@ -2574,6 +2574,7 @@ HRESULT vkd3d_import_image_memory(struct d3d12_device *device, VkImage vk_image,
 
     if ((vr = VK_CALL(vkBindImageMemory2(device->vk_device, 1, &bind_info))))
     {
+        ERR("vkd3d-xbox: the driver did not bind memory %p to the image, vr %d.\n", host_address, vr);
         vkd3d_free_device_memory(device, allocation);
         memset(allocation, 0, sizeof(*allocation));
         return hresult_from_vk_result(vr);
