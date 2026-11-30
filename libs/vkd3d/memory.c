@@ -974,6 +974,7 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
 {
     const VkPhysicalDeviceMemoryProperties *memory_props = &device->memory_properties;
     uint32_t type_mask, device_local_mask, host_visible_mask, candidate_mask, heap_index;
+    const VkImportMemoryHostPointerInfoEXT *host_import;
     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
     struct vkd3d_memory_info *memory_info = &device->memory_info;
     VkDeviceSize *type_current, heap_size;
@@ -1110,8 +1111,18 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
         if (rebar_budget && respect_budget)
             pthread_mutex_unlock(&memory_info->budget_lock);
 
-        WARN("Failed to allocate %"PRIu64" bytes on memory type %u, vr %d.\n",
-                size, candidate_type_index, vr);
+        /* vkd3d-xbox: a take-over of host memory refused for one memory type is said at the normal level, with the
+         * driver's own result; a later type may still take it. Every other failed allocation stays a warning. */
+        if ((host_import = vk_find_pnext(pNext, VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)))
+        {
+            ERR("vkd3d-xbox: the driver refused memory type %u for host memory %p (%"PRIu64" bytes): vr %d.\n",
+                    candidate_type_index, host_import->pHostPointer, size, vr);
+        }
+        else
+        {
+            WARN("Failed to allocate %"PRIu64" bytes on memory type %u, vr %d.\n",
+                    size, candidate_type_index, vr);
+        }
     }
 
     if (vr == VK_SUCCESS)
@@ -1239,8 +1250,12 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
         FAILED(hr = vkd3d_try_allocate_device_memory(device, size,
             type_flags, type_mask, &import_info, true, allocation)))
     {
+        /* vkd3d-xbox: said at the normal level, because what follows is two memories: the given memory stays the
+         * CPU's, and the GPU side gets memory of vkd3d's own. */
         if (FAILED(hr))
-            WARN("Failed to import host memory, hr %#x.\n", (int)hr);
+            ERR("vkd3d-xbox: host memory %p (%"PRIu64" bytes) was not taken over, hr %#x; memory of vkd3d's own is used "
+                    "for the GPU side instead, so the given memory and the GPU's memory are two.\n",
+                    host_address, size, (int)hr);
         /* If we failed, fall back to a host-visible allocation. Generally
          * the app will access the memory thorugh the main host pointer,
          * so it's fine. */
@@ -2490,8 +2505,10 @@ HRESULT vkd3d_import_internal_buffer_memory(struct d3d12_device *device, VkBuffe
     if (FAILED(hr = vkd3d_try_allocate_device_memory(device, size, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
             type_mask, &import_info, false, allocation)))
     {
-        ERR("vkd3d-xbox: the driver did not take over memory %p (%"PRIu64" bytes), hr %#x.\n",
-                host_address, size, (int)hr);
+        ERR("vkd3d-xbox: the driver did not take over memory %p (%"PRIu64" bytes, the buffer needs %"PRIu64"), hr %#x; "
+                "memory types: the buffer's 0x%x, the memory's 0x%x, both 0x%x.\n",
+                host_address, size, memory_requirements.size, (int)hr, memory_requirements.memoryTypeBits,
+                host_properties.memoryTypeBits, type_mask);
         return hr;
     }
 
@@ -2561,8 +2578,10 @@ HRESULT vkd3d_import_image_memory(struct d3d12_device *device, VkImage vk_image,
     if (FAILED(hr = vkd3d_try_allocate_device_memory(device, size, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
             type_mask, &import_info, false, allocation)))
     {
-        ERR("vkd3d-xbox: the driver did not take over memory %p (%"PRIu64" bytes), hr %#x.\n",
-                host_address, size, (int)hr);
+        ERR("vkd3d-xbox: the driver did not take over memory %p (%"PRIu64" bytes, the image needs %"PRIu64"), hr %#x; "
+                "memory types: the image's 0x%x, the memory's 0x%x, both 0x%x.\n",
+                host_address, size, memory_requirements.size, (int)hr, memory_requirements.memoryTypeBits,
+                host_properties.memoryTypeBits, type_mask);
         return hr;
     }
 
