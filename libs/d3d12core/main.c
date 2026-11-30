@@ -1370,6 +1370,17 @@ HRESULT WINAPI DLLEXPORT vkd3d_xbox_texture_on_memory(ID3D12Device *device, cons
     return vkd3d_xbox_create_texture_on_memory(device, desc, address, initial_state, riid, resource);
 }
 
+/* vkd3d-xbox: a texture in rows on the memory of a heap opened over memory the caller already has
+ * (libs/vkd3d/resource.c). */
+HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *device, const D3D12_RESOURCE_DESC1 *desc,
+        ID3D12Heap *heap, UINT64 heap_offset, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **resource);
+
+HRESULT WINAPI DLLEXPORT vkd3d_xbox_texture_on_heap(ID3D12Device *device, const D3D12_RESOURCE_DESC1 *desc,
+        ID3D12Heap *heap, UINT64 heap_offset, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **resource)
+{
+    return vkd3d_xbox_create_texture_on_heap(device, desc, heap, heap_offset, initial_state, riid, resource);
+}
+
 /* Just expose the latest stable AgilitySDK version.
  * This is actually exported as a UINT and not a function it seems. */
 DLLEXPORT const UINT D3D12SDKVersion = D3D12_SDK_VERSION;
