@@ -1304,11 +1304,13 @@ static void vkd3d_xbox_log_host_memory_pieces(const void *address, VkDeviceSize 
 
 static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_address,
         VkDeviceSize size, VkMemoryPropertyFlags type_flags, uint32_t type_mask,
-        void *pNext, struct vkd3d_device_memory_allocation *allocation)
+        void *pNext, struct vkd3d_device_memory_allocation *allocation, bool *imported)
 {
     VkImportMemoryHostPointerInfoEXT import_info;
     HRESULT hr = S_OK;
 
+    /* vkd3d-xbox: whether the memory given is the memory the GPU side got, or memory of vkd3d's own instead. */
+    *imported = false;
     import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
     import_info.pNext = pNext;
     import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
@@ -1333,6 +1335,10 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
         hr = vkd3d_try_allocate_device_memory(device, size,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                 type_mask, pNext, true, allocation);
+    }
+    else
+    {
+        *imported = true;
     }
 
     return hr;
@@ -1684,8 +1690,12 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
 
     if (host_ptr)
     {
+        bool imported;
+
         hr = vkd3d_import_host_memory(device, host_ptr, memory_requirements.size,
-                type_flags, type_mask, &flags_info, &allocation->device_allocation);
+                type_flags, type_mask, &flags_info, &allocation->device_allocation, &imported);
+        if (SUCCEEDED(hr) && imported)
+            allocation->flags |= VKD3D_ALLOCATION_FLAG_XBOX_HOST_IMPORTED;
     }
     else if (info->flags & VKD3D_ALLOCATION_FLAG_NO_FALLBACK)
     {
