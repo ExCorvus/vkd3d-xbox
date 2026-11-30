@@ -4051,6 +4051,17 @@ static void d3d12_resource_destroy(struct d3d12_resource *resource, struct d3d12
         return;
     }
 
+    if (resource->flags & VKD3D_RESOURCE_XBOX_ON_HEAP)
+    {
+        /* vkd3d-xbox: the image is this resource's; the memory is the heap's, which is given back and not freed. */
+        VK_CALL(vkDestroyImage(device->vk_device, resource->res.vk_image, NULL));
+        vkd3d_private_store_destroy(&resource->private_store);
+        if (resource->heap)
+            d3d12_heap_decref(resource->heap);
+        vkd3d_free(resource);
+        return;
+    }
+
     if (resource->flags & VKD3D_RESOURCE_EXTERNAL)
         return;
 
@@ -4504,6 +4515,177 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
     object->initial_layout_transition = 1;
 
     TRACE("vkd3d-xbox: texture in rows %"PRIu64" x %u on memory %p.\n", desc->Width, desc->Height, address);
+    return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, riid, out);
+}
+
+/* vkd3d-xbox: a texture in rows on the memory of a heap that was opened over memory the caller already has
+ * (OpenExistingHeapFromAddress1), at an offset into that heap. The caller's memory, taken over as it is, is the heap's
+ * memory; the texture's image is bound to it at that offset, so what the caller writes into those bytes is the texture
+ * the GPU reads: one memory, nothing copied, and the same bytes are not taken over a second time. D3D12 does not offer
+ * this (such a heap holds buffers only, and a row-major texture is not allowed in CPU-visible memory), so it is offered
+ * here, as vkd3d_xbox_create_texture_on_memory is, with the same shape. The heap's memory must be the caller's memory
+ * taken over (not memory of vkd3d's own used instead), and the image must take that memory as it is: its type, the
+ * offset, no memory of its own. Each refusal is said with the driver's numbers. */
+HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *iface, const D3D12_RESOURCE_DESC1 *desc,
+        ID3D12Heap *heap_iface, UINT64 heap_offset, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **out)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device((d3d12_device_iface *)iface);
+    VkMemoryDedicatedRequirements dedicated_requirements;
+    VkExternalMemoryImageCreateInfo external_info;
+    VkImageMemoryRequirementsInfo2 requirements_info;
+    VkMemoryRequirements2 memory_requirements;
+    const struct vkd3d_vk_device_procs *vk_procs;
+    struct vkd3d_memory_allocation placement;
+    VkBindImageMemoryInfo bind_info;
+    const struct vkd3d_format *format;
+    struct d3d12_resource *object;
+    VkImageCreateInfo image_info;
+    VkSubresourceLayout layout;
+    struct d3d12_heap *heap;
+    VkImageSubresource sub;
+    uint32_t memory_type;
+    VkImage vk_image;
+    uint64_t row_bytes;
+    VkResult vr;
+    HRESULT hr;
+
+    if (out)
+        *out = NULL;
+    if (!device || !desc || !heap_iface || !out)
+        return E_INVALIDARG;
+    vk_procs = &device->vk_procs;
+    heap = impl_from_ID3D12Heap(heap_iface);
+
+    if (!(heap->allocation.flags & VKD3D_ALLOCATION_FLAG_XBOX_HOST_IMPORTED) ||
+            heap->allocation.device_allocation.vk_memory == VK_NULL_HANDLE)
+    {
+        ERR("vkd3d-xbox: heap %p does not hold the caller's memory taken over as it is; no texture in rows is placed "
+                "on it.\n", (void *)heap);
+        return E_INVALIDARG;
+    }
+
+    if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->MipLevels != 1 || desc->DepthOrArraySize != 1 ||
+            desc->SampleDesc.Count != 1 || desc->Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR ||
+            (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) ||
+            (heap_offset & 0xfff))
+    {
+        ERR("vkd3d-xbox: a texture on heap %p at offset %#"PRIx64" must be 2D, one level, one slice, row-major, not "
+                "drawn into, on a 4 KiB boundary.\n", (void *)heap, heap_offset);
+        return E_INVALIDARG;
+    }
+
+    if (!(format = vkd3d_format_from_d3d12_resource_desc(device, desc, 0)) ||
+            format->vk_aspect_mask != VK_IMAGE_ASPECT_COLOR_BIT || format->block_width > 1)
+    {
+        ERR("vkd3d-xbox: format %#x cannot be a texture in rows on a heap.\n", desc->Format);
+        return E_INVALIDARG;
+    }
+
+    /* The heap's memory was taken over from a host pointer, so the image is made for that kind of memory. */
+    memset(&external_info, 0, sizeof(external_info));
+    external_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+    external_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+
+    memset(&image_info, 0, sizeof(image_info));
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.pNext = &external_info;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = format->vk_format;
+    image_info.extent.width = desc->Width;
+    image_info.extent.height = desc->Height;
+    image_info.extent.depth = 1;
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_LINEAR;
+    image_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_info.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+
+    if ((vr = VK_CALL(vkCreateImage(device->vk_device, &image_info, NULL, &vk_image))) < 0)
+    {
+        ERR("vkd3d-xbox: the driver refused a texture in rows of %"PRIu64" x %u on a heap, vr %d.\n",
+                desc->Width, desc->Height, vr);
+        return hresult_from_vk_result(vr);
+    }
+
+    sub.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    sub.mipLevel = 0;
+    sub.arrayLayer = 0;
+    VK_CALL(vkGetImageSubresourceLayout(device->vk_device, vk_image, &sub, &layout));
+    row_bytes = desc->Width * format->byte_count;
+    if (layout.offset != 0 || layout.rowPitch != row_bytes)
+    {
+        ERR("vkd3d-xbox: the driver lays out the rows of a %"PRIu64" x %u texture as %"PRIu64" bytes from %"PRIu64
+                ", not %"PRIu64" bytes from 0; refused on a heap.\n", desc->Width, desc->Height, layout.rowPitch,
+                layout.offset, row_bytes);
+        VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
+        return E_INVALIDARG;
+    }
+
+    memset(&dedicated_requirements, 0, sizeof(dedicated_requirements));
+    dedicated_requirements.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
+    memset(&memory_requirements, 0, sizeof(memory_requirements));
+    memory_requirements.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+    memory_requirements.pNext = &dedicated_requirements;
+    memset(&requirements_info, 0, sizeof(requirements_info));
+    requirements_info.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2;
+    requirements_info.image = vk_image;
+    VK_CALL(vkGetImageMemoryRequirements2(device->vk_device, &requirements_info, &memory_requirements));
+
+    memory_type = heap->allocation.device_allocation.vk_memory_type;
+    if (dedicated_requirements.requiresDedicatedAllocation ||
+            !(memory_requirements.memoryRequirements.memoryTypeBits & (1u << memory_type)) ||
+            !memory_requirements.memoryRequirements.alignment ||
+            (heap_offset & (memory_requirements.memoryRequirements.alignment - 1)) ||
+            heap_offset > heap->allocation.resource.size ||
+            memory_requirements.memoryRequirements.size > heap->allocation.resource.size - heap_offset)
+    {
+        ERR("vkd3d-xbox: a texture in rows of %"PRIu64" x %u does not fit heap %p at offset %#"PRIx64": it needs %"PRIu64
+                " bytes aligned to %"PRIu64", memory types %#x%s; the heap holds %"PRIu64" bytes of memory type %u.\n",
+                desc->Width, desc->Height, (void *)heap, heap_offset, memory_requirements.memoryRequirements.size,
+                memory_requirements.memoryRequirements.alignment, memory_requirements.memoryRequirements.memoryTypeBits,
+                dedicated_requirements.requiresDedicatedAllocation ? ", and memory of its own" : "",
+                heap->allocation.resource.size, memory_type);
+        VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
+        return E_INVALIDARG;
+    }
+
+    /* The place in the heap's memory, as a placed resource gets it (the heap's own offset and realignment included). */
+    vkd3d_memory_allocation_slice(&placement, &heap->allocation, heap_offset, memory_requirements.memoryRequirements.size);
+
+    memset(&bind_info, 0, sizeof(bind_info));
+    bind_info.sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO;
+    bind_info.image = vk_image;
+    bind_info.memory = placement.device_allocation.vk_memory;
+    bind_info.memoryOffset = placement.offset;
+    if ((vr = VK_CALL(vkBindImageMemory2(device->vk_device, 1, &bind_info))) < 0)
+    {
+        ERR("vkd3d-xbox: the driver did not bind heap %p's memory at offset %#"PRIx64" to a texture in rows of %"PRIu64
+                " x %u, vr %d.\n", (void *)heap, (uint64_t)placement.offset, desc->Width, desc->Height, vr);
+        VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
+        return hresult_from_vk_result(vr);
+    }
+
+    if (FAILED(hr = d3d12_resource_create_borrowed(device, desc, (UINT64)vk_image, &object)))
+    {
+        ERR("vkd3d-xbox: the texture in rows on heap %p could not be made a resource, hr %#x.\n", (void *)heap, (int)hr);
+        VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
+        return hr;
+    }
+
+    /* Never XBOX_ON_MEMORY as well: that one frees mem, which here is the heap's own memory. */
+    object->flags |= VKD3D_RESOURCE_XBOX_ON_HEAP | VKD3D_RESOURCE_GENERAL_LAYOUT;
+    object->common_layout = VK_IMAGE_LAYOUT_GENERAL;
+    object->mem = placement;
+    d3d12_heap_incref(object->heap = heap);
+    object->initial_state = initial_state;
+    object->initial_layout_transition = 1;
+
+    TRACE("vkd3d-xbox: texture in rows %"PRIu64" x %u on heap %p at offset %#"PRIx64".\n",
+            desc->Width, desc->Height, (void *)heap, heap_offset);
     return return_interface(&object->ID3D12Resource_iface, &IID_ID3D12Resource, riid, out);
 }
 
