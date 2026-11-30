@@ -13,8 +13,9 @@ calls on to this library, which carries them out on Vulkan, as vkd3d-proton does
     SPIR-V. The dxil-spirv fork ([ExCorvus/dxil-spirv-xbox](https://github.com/ExCorvus/dxil-spirv-xbox)) also
     reads the functions the Xbox shader compiler puts into such shaders.
   - An Xbox shader carries no LLVM code: its DXIL part holds the GPU's finished machine code instead. The weave
-    reads that code and writes SPIR-V itself; this fork takes that SPIR-V at the point where it would have made
-    SPIR-V from DXIL. *(Planned, not built yet.)*
+    hands such a shader over unchanged, as the program gives it. The dxil-spirv fork reads its machine code at the
+    point where it would have read the LLVM code, and writes the SPIR-V there, in the same words as for the first
+    way. *(Planned, not built yet.)*
 - **Descriptor heaps over existing memory:** a heap can be opened over memory the program already owns.
 - **Rectangle and quad lists:** the Xbox's rectangle and quad list topology types are taken as triangle pipelines.
 - **Depth formats 118 to 120:** the Xbox's 16-bit depth with 8-bit stencil (118, with 119 and 120 for its two
