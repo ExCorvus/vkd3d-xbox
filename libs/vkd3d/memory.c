@@ -1234,6 +1234,74 @@ HRESULT vkd3d_allocate_device_memory(struct d3d12_device *device,
     return hr;
 }
 
+/* vkd3d-xbox: after the driver refused to take over host memory, what Windows says about the pages of
+ * [address, address + size), piece by piece (a piece is what VirtualQuery reports as one region), as raw numbers.
+ * The first piece may start before the range and the last may end after it. For free pages the allocation start,
+ * its protection, the protection and the type mean nothing, for reserved pages the protection; they are printed as
+ * they are. Only Windows' word on the pages: whether the driver had taken some of them over before is not shown. */
+static void vkd3d_xbox_log_host_memory_pieces(const void *address, VkDeviceSize size)
+{
+#ifdef _WIN32
+    const uint8_t *at = address;
+    const uint8_t *end = (const uint8_t *)address + size;
+    MEMORY_BASIC_INFORMATION info, last;
+    unsigned int pieces = 0;
+    bool counted_all = true;
+    char text[2048];
+    size_t used = 0;
+    int written;
+
+    text[0] = '\0';
+    memset(&last, 0, sizeof(last));
+    while (at < end)
+    {
+        const uint8_t *next;
+
+        if (pieces == 4096)
+        {
+            counted_all = false;
+            break;
+        }
+        if (!VirtualQuery(at, &info, sizeof(info)) || !info.RegionSize)
+        {
+            written = snprintf(text + used, sizeof(text) - used, "; at %p Windows gives no answer", (const void *)at);
+            if (written > 0 && (size_t)written < sizeof(text) - used)
+                used += written;
+            break;
+        }
+        if (pieces < 4)
+        {
+            written = snprintf(text + used, sizeof(text) - used,
+                    "; from %p 0x%"PRIx64" bytes, state %#lx, type %#lx, protect %#lx, allocation from %p protect %#lx",
+                    info.BaseAddress, (uint64_t)info.RegionSize, (unsigned long)info.State, (unsigned long)info.Type,
+                    (unsigned long)info.Protect, info.AllocationBase, (unsigned long)info.AllocationProtect);
+            if (written > 0 && (size_t)written < sizeof(text) - used)
+                used += written;
+        }
+        last = info;
+        pieces++;
+        next = (const uint8_t *)info.BaseAddress + info.RegionSize;
+        if (next <= at)
+            break;
+        at = next;
+    }
+    if (pieces > 4)
+    {
+        written = snprintf(text + used, sizeof(text) - used,
+                "; ...; the last from %p 0x%"PRIx64" bytes, state %#lx, type %#lx, protect %#lx, allocation from %p protect %#lx",
+                last.BaseAddress, (uint64_t)last.RegionSize, (unsigned long)last.State, (unsigned long)last.Type,
+                (unsigned long)last.Protect, last.AllocationBase, (unsigned long)last.AllocationProtect);
+        if (written > 0 && (size_t)written < sizeof(text) - used)
+            used += written;
+    }
+    ERR("vkd3d-xbox: what Windows says about memory %p (%"PRIu64" bytes): %u piece(s)%s%s.\n",
+            address, size, pieces, counted_all ? "" : " or more", text);
+#else
+    (void)address;
+    (void)size;
+#endif
+}
+
 static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_address,
         VkDeviceSize size, VkMemoryPropertyFlags type_flags, uint32_t type_mask,
         void *pNext, struct vkd3d_device_memory_allocation *allocation)
@@ -1253,9 +1321,12 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
         /* vkd3d-xbox: said at the normal level, because what follows is two memories: the given memory stays the
          * CPU's, and the GPU side gets memory of vkd3d's own. */
         if (FAILED(hr))
+        {
             ERR("vkd3d-xbox: host memory %p (%"PRIu64" bytes) was not taken over, hr %#x; memory of vkd3d's own is used "
                     "for the GPU side instead, so the given memory and the GPU's memory are two.\n",
                     host_address, size, (int)hr);
+            vkd3d_xbox_log_host_memory_pieces(host_address, size);
+        }
         /* If we failed, fall back to a host-visible allocation. Generally
          * the app will access the memory thorugh the main host pointer,
          * so it's fine. */
@@ -2509,6 +2580,7 @@ HRESULT vkd3d_import_internal_buffer_memory(struct d3d12_device *device, VkBuffe
                 "memory types: the buffer's 0x%x, the memory's 0x%x, both 0x%x.\n",
                 host_address, size, memory_requirements.size, (int)hr, memory_requirements.memoryTypeBits,
                 host_properties.memoryTypeBits, type_mask);
+        vkd3d_xbox_log_host_memory_pieces(host_address, size);
         return hr;
     }
 
@@ -2582,6 +2654,7 @@ HRESULT vkd3d_import_image_memory(struct d3d12_device *device, VkImage vk_image,
                 "memory types: the image's 0x%x, the memory's 0x%x, both 0x%x.\n",
                 host_address, size, memory_requirements.size, (int)hr, memory_requirements.memoryTypeBits,
                 host_properties.memoryTypeBits, type_mask);
+        vkd3d_xbox_log_host_memory_pieces(host_address, size);
         return hr;
     }
 
