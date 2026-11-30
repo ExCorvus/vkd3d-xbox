@@ -799,6 +799,9 @@ enum vkd3d_allocation_flag
     VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH  = (1u << 6),
     VKD3D_ALLOCATION_FLAG_ALLOW_IMAGE_SUBALLOCATION  = (1u << 7),
     VKD3D_ALLOCATION_FLAG_REQUIRE_ALIGNED_GPU_ADDRESS = (1u << 8),
+    /* vkd3d-xbox: the memory is the host memory it was asked for, taken over as it is - not memory of vkd3d's own
+     * used instead when the driver refused it. */
+    VKD3D_ALLOCATION_FLAG_XBOX_HOST_IMPORTED = (1u << 9),
 };
 
 #define VKD3D_MEMORY_CHUNK_SIZE (VKD3D_VA_BLOCK_SIZE * 8)
@@ -1101,7 +1104,10 @@ enum vkd3d_resource_flag
     VKD3D_RESOURCE_COPY_QUEUE_COMPATIBLE  = (1u << 10),
     VKD3D_RESOURCE_INPUT_ATTACHMENT       = (1u << 11),
     /* vkd3d-xbox: a texture in rows on the caller's memory; its image and imported memory are its own. */
-    VKD3D_RESOURCE_XBOX_ON_MEMORY         = (1u << 12)
+    VKD3D_RESOURCE_XBOX_ON_MEMORY         = (1u << 12),
+    /* vkd3d-xbox: a texture in rows on the memory of a heap opened over the caller's memory; its image is its own,
+     * the memory is the heap's (never set together with VKD3D_RESOURCE_XBOX_ON_MEMORY). */
+    VKD3D_RESOURCE_XBOX_ON_HEAP           = (1u << 13)
 };
 
 #define VKD3D_INVALID_TILE_INDEX (~0u)
@@ -1673,6 +1679,8 @@ HRESULT vkd3d_import_image_memory(struct d3d12_device *device, VkImage vk_image,
         void *host_address, VkDeviceSize size, struct vkd3d_device_memory_allocation *allocation);
 HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *device, const D3D12_RESOURCE_DESC1 *desc,
         void *address, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **resource);
+HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *device, const D3D12_RESOURCE_DESC1 *desc,
+        ID3D12Heap *heap, UINT64 heap_offset, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **resource);
 
 struct d3d12_descriptor_heap
 {
