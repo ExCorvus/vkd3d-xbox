@@ -4428,7 +4428,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
             (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) ||
             ((uintptr_t)address & 0xfff))
     {
-        WARN("vkd3d-xbox: a texture on memory %p must be 2D, one level, one slice, row-major, not drawn into, "
+        ERR("vkd3d-xbox: a texture on memory %p must be 2D, one level, one slice, row-major, not drawn into, "
                 "on a 4 KiB boundary.\n", address);
         return E_INVALIDARG;
     }
@@ -4436,7 +4436,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
     if (!(format = vkd3d_format_from_d3d12_resource_desc(device, desc, 0)) ||
             format->vk_aspect_mask != VK_IMAGE_ASPECT_COLOR_BIT || format->block_width > 1)
     {
-        WARN("vkd3d-xbox: format %#x cannot be a texture in rows on memory.\n", desc->Format);
+        ERR("vkd3d-xbox: format %#x cannot be a texture in rows on memory.\n", desc->Format);
         return E_INVALIDARG;
     }
 
@@ -4464,7 +4464,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
 
     if ((vr = VK_CALL(vkCreateImage(device->vk_device, &image_info, NULL, &vk_image))) < 0)
     {
-        WARN("vkd3d-xbox: the driver refused a texture in rows of %"PRIu64" x %u, vr %d.\n", desc->Width, desc->Height, vr);
+        ERR("vkd3d-xbox: the driver refused a texture in rows of %"PRIu64" x %u, vr %d.\n", desc->Width, desc->Height, vr);
         return hresult_from_vk_result(vr);
     }
 
@@ -4475,7 +4475,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
     row_bytes = desc->Width * format->byte_count;
     if (layout.offset != 0 || layout.rowPitch != row_bytes)
     {
-        WARN("vkd3d-xbox: the driver lays out the rows of a %"PRIu64" x %u texture as %"PRIu64" bytes from %"PRIu64
+        ERR("vkd3d-xbox: the driver lays out the rows of a %"PRIu64" x %u texture as %"PRIu64" bytes from %"PRIu64
                 ", not %"PRIu64" bytes from 0; refused.\n", desc->Width, desc->Height, layout.rowPitch, layout.offset, row_bytes);
         VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
         return E_INVALIDARG;
@@ -4491,6 +4491,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
 
     if (FAILED(hr = d3d12_resource_create_borrowed(device, desc, (UINT64)vk_image, &object)))
     {
+        ERR("vkd3d-xbox: the texture in rows on memory %p could not be made a resource, hr %#x.\n", address, (int)hr);
         vkd3d_free_device_memory(device, &allocation);
         VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
         return hr;
