@@ -1306,41 +1306,74 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
         VkDeviceSize size, VkMemoryPropertyFlags type_flags, uint32_t type_mask,
         void *pNext, struct vkd3d_device_memory_allocation *allocation, bool *imported)
 {
+    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+    VkMemoryHostPointerPropertiesEXT host_properties;
     VkImportMemoryHostPointerInfoEXT import_info;
+    uint32_t host_type_mask;
     HRESULT hr = S_OK;
+    VkResult vr;
 
-    /* vkd3d-xbox: whether the memory given is the memory the GPU side got, or memory of vkd3d's own instead. */
+    /* vkd3d-xbox: the memory given is the memory the GPU side gets, or nothing. The original fell back, when the
+     * driver refused, to a host-visible allocation of vkd3d's own: two memories, the program's for the CPU and an
+     * empty one for the GPU, which never sees what the program writes. In the port start of 2026-12-01 15:17 that
+     * fallback ran again and again, 256 MiB each time, until the device's memory was used up and the device was lost.
+     * The original also took the memory over as any memory type the resource allows, while Vulkan names the types
+     * one host pointer can be imported as (vkGetMemoryHostPointerPropertiesEXT; VUID-VkMemoryAllocateInfo-
+     * memoryTypeIndex-01744). Now the driver is asked first, the memory is taken over only as a type it names, and a
+     * refusal is the driver's answer, returned as it is, as vkd3d_import_internal_buffer_memory already does. */
     *imported = false;
+
+    if (VKD3D_CONFIG_FLAG_IS_SET(USE_HOST_IMPORT_FALLBACK))
+    {
+        ERR("vkd3d-xbox: host_import_fallback is set; memory %p is not taken over, and no second memory is made.\n",
+                host_address);
+        return E_INVALIDARG;
+    }
+
+    if (!device->vk_info.EXT_external_memory_host)
+    {
+        ERR("vkd3d-xbox: VK_EXT_external_memory_host is not enabled; cannot take over memory %p.\n", host_address);
+        return E_NOTIMPL;
+    }
+
+    host_properties.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+    host_properties.pNext = NULL;
+    host_properties.memoryTypeBits = 0;
+    if ((vr = VK_CALL(vkGetMemoryHostPointerPropertiesEXT(device->vk_device,
+            VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host_address, &host_properties))))
+    {
+        ERR("vkd3d-xbox: the driver did not describe host memory %p (%"PRIu64" bytes), vr %d.\n",
+                host_address, size, vr);
+        vkd3d_xbox_log_host_memory_pieces(host_address, size);
+        return hresult_from_vk_result(vr);
+    }
+
+    host_type_mask = type_mask & host_properties.memoryTypeBits;
+    if (!host_type_mask)
+    {
+        ERR("vkd3d-xbox: host memory %p (%"PRIu64" bytes): no memory type both the resource allows (0x%x) and the "
+                "driver names for this memory (0x%x).\n",
+                host_address, size, type_mask, host_properties.memoryTypeBits);
+        vkd3d_xbox_log_host_memory_pieces(host_address, size);
+        return E_INVALIDARG;
+    }
+
     import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
     import_info.pNext = pNext;
     import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
     import_info.pHostPointer = host_address;
 
-    if (VKD3D_CONFIG_FLAG_IS_SET(USE_HOST_IMPORT_FALLBACK) ||
-        FAILED(hr = vkd3d_try_allocate_device_memory(device, size,
-            type_flags, type_mask, &import_info, true, allocation)))
+    if (FAILED(hr = vkd3d_try_allocate_device_memory(device, size,
+            type_flags, host_type_mask, &import_info, true, allocation)))
     {
-        /* vkd3d-xbox: said at the normal level, because what follows is two memories: the given memory stays the
-         * CPU's, and the GPU side gets memory of vkd3d's own. */
-        if (FAILED(hr))
-        {
-            ERR("vkd3d-xbox: host memory %p (%"PRIu64" bytes) was not taken over, hr %#x; memory of vkd3d's own is used "
-                    "for the GPU side instead, so the given memory and the GPU's memory are two.\n",
-                    host_address, size, (int)hr);
-            vkd3d_xbox_log_host_memory_pieces(host_address, size);
-        }
-        /* If we failed, fall back to a host-visible allocation. Generally
-         * the app will access the memory thorugh the main host pointer,
-         * so it's fine. */
-        hr = vkd3d_try_allocate_device_memory(device, size,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                type_mask, pNext, true, allocation);
-    }
-    else
-    {
-        *imported = true;
+        ERR("vkd3d-xbox: the driver did not take over host memory %p (%"PRIu64" bytes), hr %#x; memory types: the "
+                "resource's 0x%x, the memory's 0x%x, both 0x%x, wanted flags %#x. No second memory is made.\n",
+                host_address, size, (int)hr, type_mask, host_properties.memoryTypeBits, host_type_mask, type_flags);
+        vkd3d_xbox_log_host_memory_pieces(host_address, size);
+        return hr;
     }
 
+    *imported = true;
     return hr;
 }
 
