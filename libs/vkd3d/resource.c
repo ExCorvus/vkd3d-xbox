@@ -4403,13 +4403,50 @@ HRESULT d3d12_resource_create_borrowed(struct d3d12_device *device, const D3D12_
     return hr;
 }
 
+/* vkd3d-xbox: what a picture in rows (a linear Vulkan image) may be used for, as its description asks: always read
+ * and copied; drawn into when it allows a render target (the program's screen surface is drawn into and written by
+ * shaders, and lies in the memory the program gives for it); written by shaders when it allows unordered access.
+ * The driver is asked whether it can do that with a picture in rows of this format; a "no" is said with the format
+ * and the picture is refused. */
+static bool vkd3d_xbox_rows_usage(struct d3d12_device *device, const struct vkd3d_format *format,
+        D3D12_RESOURCE_FLAGS flags, VkImageUsageFlags *usage)
+{
+    const struct vkd3d_vk_instance_procs *vk_procs = &device->vkd3d_instance->vk_procs;
+    VkFormatProperties properties;
+
+    *usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    VK_CALL(vkGetPhysicalDeviceFormatProperties(device->vk_physical_device, format->vk_format, &properties));
+    if (flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+    {
+        if (!(properties.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
+        {
+            ERR("vkd3d-xbox: the driver cannot draw into a picture in rows of Vulkan format %u (its features in rows "
+                    "%#x); refused.\n", format->vk_format, properties.linearTilingFeatures);
+            return false;
+        }
+        *usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    }
+    if (flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+    {
+        if (!(properties.linearTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+        {
+            ERR("vkd3d-xbox: the driver cannot let shaders write a picture in rows of Vulkan format %u (its features "
+                    "in rows %#x); refused.\n", format->vk_format, properties.linearTilingFeatures);
+            return false;
+        }
+        *usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
+    return true;
+}
+
 /* vkd3d-xbox: a texture in rows that lies in memory the caller already has, as on a machine with one memory: what
  * the caller writes there is the texture, and the GPU reads it there. D3D12 has no such call (memory opened with
  * OpenExistingHeapFromAddress holds buffers only, and a row-major texture is not allowed in CPU-visible memory), so
  * it is offered here: a linear Vulkan image on the caller's memory, imported as it is, with no copy and no
  * fallback. What the caller gets back is a D3D12 resource. Only a two-dimensional texture of one level and one
- * slice in the row-major layout, not drawn into, whose rows the driver lays out exactly as the description says
- * (rows of Width times the pixel size, starting at the address); anything else is refused. */
+ * slice in the row-major layout, not a depth target, whose rows the driver lays out exactly as the description says
+ * (rows of Width times the pixel size, starting at the address); anything else is refused. It may be drawn into and
+ * written by shaders where its description allows it and the driver can (vkd3d_xbox_rows_usage). */
 HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RESOURCE_DESC1 *desc,
         void *address, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **out)
 {
@@ -4422,6 +4459,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
     struct d3d12_resource *object;
     VkImageCreateInfo image_info;
     VkSubresourceLayout layout;
+    VkImageUsageFlags usage;
     VkImageSubresource sub;
     VkImage vk_image;
     uint64_t row_bytes;
@@ -4436,10 +4474,9 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
 
     if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->MipLevels != 1 || desc->DepthOrArraySize != 1 ||
             desc->SampleDesc.Count != 1 || desc->Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR ||
-            (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) ||
-            ((uintptr_t)address & 0xfff))
+            (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) || ((uintptr_t)address & 0xfff))
     {
-        ERR("vkd3d-xbox: a texture on memory %p must be 2D, one level, one slice, row-major, not drawn into, "
+        ERR("vkd3d-xbox: a texture on memory %p must be 2D, one level, one slice, row-major, not a depth target, "
                 "on a 4 KiB boundary.\n", address);
         return E_INVALIDARG;
     }
@@ -4450,6 +4487,9 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
         ERR("vkd3d-xbox: format %#x cannot be a texture in rows on memory.\n", desc->Format);
         return E_INVALIDARG;
     }
+
+    if (!vkd3d_xbox_rows_usage(device, format, desc->Flags, &usage))
+        return E_INVALIDARG;
 
     memset(&external_info, 0, sizeof(external_info));
     external_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
@@ -4467,9 +4507,7 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
     image_info.arrayLayers = 1;
     image_info.samples = VK_SAMPLE_COUNT_1_BIT;
     image_info.tiling = VK_IMAGE_TILING_LINEAR;
-    image_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
-        image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    image_info.usage = usage;
     image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     image_info.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
 
@@ -4493,6 +4531,14 @@ HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *iface, const D3D12_RES
     }
 
     VK_CALL(vkGetImageMemoryRequirements(device->vk_device, vk_image, &memory_requirements));
+    if (align(memory_requirements.size, 0x1000) > align(row_bytes * desc->Height, 0x1000))
+    {
+        ERR("vkd3d-xbox: a texture in rows of %"PRIu64" x %u needs %"PRIu64" bytes, more than its rows' %"PRIu64
+                "; the memory behind them is not taken over, refused.\n", desc->Width, desc->Height,
+                memory_requirements.size, row_bytes * desc->Height);
+        VK_CALL(vkDestroyImage(device->vk_device, vk_image, NULL));
+        return E_INVALIDARG;
+    }
     if (FAILED(hr = vkd3d_import_image_memory(device, vk_image, address,
             align(memory_requirements.size, 0x1000), &allocation)))
     {
@@ -4541,6 +4587,7 @@ HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *iface, const D3D12_RESOU
     struct d3d12_resource *object;
     VkImageCreateInfo image_info;
     VkSubresourceLayout layout;
+    VkImageUsageFlags usage;
     struct d3d12_heap *heap;
     VkImageSubresource sub;
     uint32_t memory_type;
@@ -4566,11 +4613,10 @@ HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *iface, const D3D12_RESOU
 
     if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->MipLevels != 1 || desc->DepthOrArraySize != 1 ||
             desc->SampleDesc.Count != 1 || desc->Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR ||
-            (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) ||
-            (heap_offset & 0xfff))
+            (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) || (heap_offset & 0xfff))
     {
         ERR("vkd3d-xbox: a texture on heap %p at offset %#"PRIx64" must be 2D, one level, one slice, row-major, not "
-                "drawn into, on a 4 KiB boundary.\n", (void *)heap, heap_offset);
+                "a depth target, on a 4 KiB boundary.\n", (void *)heap, heap_offset);
         return E_INVALIDARG;
     }
 
@@ -4580,6 +4626,9 @@ HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *iface, const D3D12_RESOU
         ERR("vkd3d-xbox: format %#x cannot be a texture in rows on a heap.\n", desc->Format);
         return E_INVALIDARG;
     }
+
+    if (!vkd3d_xbox_rows_usage(device, format, desc->Flags, &usage))
+        return E_INVALIDARG;
 
     /* The heap's memory was taken over from a host pointer, so the image is made for that kind of memory. */
     memset(&external_info, 0, sizeof(external_info));
@@ -4598,9 +4647,7 @@ HRESULT vkd3d_xbox_create_texture_on_heap(ID3D12Device *iface, const D3D12_RESOU
     image_info.arrayLayers = 1;
     image_info.samples = VK_SAMPLE_COUNT_1_BIT;
     image_info.tiling = VK_IMAGE_TILING_LINEAR;
-    image_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
-        image_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    image_info.usage = usage;
     image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     image_info.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
 
