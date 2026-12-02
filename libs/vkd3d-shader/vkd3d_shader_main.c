@@ -126,11 +126,16 @@ void vkd3d_shader_dump_shader(vkd3d_shader_hash_t hash, const struct vkd3d_shade
 {
     static bool enabled = true;
     char path[VKD3D_PATH_MAX];
+    char input[8];
 
     if (!enabled)
         return;
 
-    if (!vkd3d_get_env_var("VKD3D_SHADER_DUMP_PATH", path, sizeof(path)))
+    /* vkd3d-xbox: the shaders as the application handed them over (DXBC, DXIL, root signatures) are written only when
+     * VKD3D_SHADER_DUMP_INPUT is set as well; VKD3D_SHADER_DUMP_PATH alone writes only the SPIR-V vkd3d made. A
+     * program's own shaders in their own form are then never copied to disk by a dump meant for vkd3d's output. */
+    if (!vkd3d_get_env_var("VKD3D_SHADER_DUMP_PATH", path, sizeof(path)) ||
+            !vkd3d_get_env_var("VKD3D_SHADER_DUMP_INPUT", input, sizeof(input)))
     {
         enabled = false;
         return;
