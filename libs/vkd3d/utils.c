@@ -1129,7 +1129,10 @@ bool is_write_resource_state(D3D12_RESOURCE_STATES state)
             | D3D12_RESOURCE_STATE_DEPTH_WRITE
             | D3D12_RESOURCE_STATE_STREAM_OUT
             | D3D12_RESOURCE_STATE_COPY_DEST
-            | D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            | D3D12_RESOURCE_STATE_RESOLVE_DEST
+            | D3D12_RESOURCE_STATE_VIDEO_DECODE_WRITE
+            | D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE
+            | D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE);
 }
 
 bool is_valid_resource_state(D3D12_RESOURCE_STATES state)
@@ -1154,7 +1157,18 @@ bool is_valid_resource_state(D3D12_RESOURCE_STATES state)
             D3D12_RESOURCE_STATE_PRESENT |
             D3D12_RESOURCE_STATE_PREDICATION |
             D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE |
-            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE;
+            D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE |
+            /* Windows' Direct3D 12 takes the video states as states like any other. The Windows console names
+             * "the video is written here" on a buffer when it is made (its flag 0x20000), and the weave gives it to
+             * this library in Windows' form, as the buffer's state VIDEO_DECODE_WRITE (0x20000). This library has
+             * no video decoder of its own; a buffer takes no Vulkan layout from its state, and a barrier names no
+             * Vulkan access for these states. */
+            D3D12_RESOURCE_STATE_VIDEO_DECODE_READ |
+            D3D12_RESOURCE_STATE_VIDEO_DECODE_WRITE |
+            D3D12_RESOURCE_STATE_VIDEO_PROCESS_READ |
+            D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE |
+            D3D12_RESOURCE_STATE_VIDEO_ENCODE_READ |
+            D3D12_RESOURCE_STATE_VIDEO_ENCODE_WRITE;
 
     if (state & ~valid_states)
     {
