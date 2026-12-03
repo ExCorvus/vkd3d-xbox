@@ -9698,10 +9698,6 @@ static HRESULT d3d12_descriptor_heap_create_on_library_memory(struct d3d12_descr
                 vkd3d_get_buffer_device_address(device, descriptor_heap->descriptor_buffer.vk_buffer);
     }
 
-    INFO("vkd3d-xbox: descriptor heap type %u (%u descriptors, flags %#x) on the memory library's memory %p, "
-            "%"PRIu64" bytes%s.\n", descriptor_heap->desc.Type, descriptor_heap->desc.NumDescriptors,
-            descriptor_heap->desc.Flags, (void *)memory, alloc_size,
-            shader_visible ? ", taken over as the GPU's descriptor heap" : "");
     return S_OK;
 
 fail:
@@ -9817,9 +9813,6 @@ static HRESULT d3d12_descriptor_heap_create_descriptor_heap(struct d3d12_descrip
                 descriptor_heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ||
                 device->bindless_state.packed_metadata_offset != 0)
             return d3d12_descriptor_heap_create_on_library_memory(descriptor_heap, alloc_size);
-        INFO("vkd3d-xbox: descriptor heap type %u (%u descriptors, flags %#x) stays in vkd3d's own memory: this device "
-                "keeps notes behind the slots of a resource heap shaders do not see.\n",
-                descriptor_heap->desc.Type, descriptor_heap->desc.NumDescriptors, descriptor_heap->desc.Flags);
     }
 
     if (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
@@ -10976,8 +10969,6 @@ HRESULT d3d12_descriptor_heap_create(struct d3d12_device *device,
                 object->descriptor_buffer.host_allocation = memory;
                 object->descriptor_buffer.size = bytes;
                 object->cpu_va.ptr = (SIZE_T)memory;
-                INFO("vkd3d-xbox: descriptor heap type %u (%u descriptors, flags %#x) on the memory library's memory "
-                        "%p, %"PRIu64" bytes.\n", desc->Type, desc->NumDescriptors, desc->Flags, (void *)memory, bytes);
             }
             else
             {
