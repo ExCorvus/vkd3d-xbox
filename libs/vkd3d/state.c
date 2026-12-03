@@ -4962,10 +4962,15 @@ static HRESULT d3d12_pipeline_state_graphics_create_shader_stages(
                 return hr;
         }
 
+        /* vkd3d-xbox: a drawing stage that names a wave size (only a shader the Xbox door wrote does: the lane
+         * count the program made it for) is set up with it, as a compute stage is: the driver is asked for that
+         * count where it takes such a wish for the stage, and the stage does not run with a varying count.
+         * Every other drawing stage is set up as before. */
         if (FAILED(hr = vkd3d_setup_shader_stage(state, device,
                 &graphics->stages[i],
                 graphics->cached_desc.bytecode_stages[i],
-                NULL, &graphics->identifier_create_infos[i],
+                graphics->code[i].meta.cs_wave_size_min ? &graphics->required_subgroup_size_infos[i] : NULL,
+                &graphics->identifier_create_infos[i],
                 &graphics->code[i])))
             return hr;
     }

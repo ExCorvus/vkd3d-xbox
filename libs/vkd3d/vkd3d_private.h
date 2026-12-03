@@ -2358,6 +2358,8 @@ struct d3d12_graphics_pipeline_state
     VkShaderStageFlags stage_flags;
     VkShaderModuleIdentifierEXT identifiers[VKD3D_MAX_SHADER_STAGES];
     VkPipelineShaderStageModuleIdentifierCreateInfoEXT identifier_create_infos[VKD3D_MAX_SHADER_STAGES];
+    /* vkd3d-xbox: a drawing stage the Xbox door wrote names the lane count the program made it for. */
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo required_subgroup_size_infos[VKD3D_MAX_SHADER_STAGES];
     size_t stage_count;
 
     struct d3d12_graphics_pipeline_state_cached_desc cached_desc;
