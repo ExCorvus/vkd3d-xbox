@@ -89,6 +89,10 @@ typedef uint64_t vkd3d_shader_hash_t;
 #define VKD3D_SHADER_META_FLAG_EXPORTS_VIEWPORT_INDEX (1ull << 30)
 /* Bit 31 is vacant. Intentional to test that 64-bits are plumbed through. */
 #define VKD3D_SHADER_META_FLAG_USES_RAY_QUERY (1ull << 32)
+/* vkd3d-xbox: the SPIR-V names samplers the Xbox door built (descriptor sets from
+ * VKD3D_SHADER_DOOR_SAMPLERS_VIRTUAL_DESCRIPTOR_SET_BASE). Their mapping is read from the SPIR-V when the pipeline is
+ * made, so such a stage is never made from a module identifier alone. */
+#define VKD3D_SHADER_META_FLAG_USES_DOOR_SAMPLERS (1ull << 33)
 
 typedef uint64_t vkd3d_shader_meta_flags_t;
 

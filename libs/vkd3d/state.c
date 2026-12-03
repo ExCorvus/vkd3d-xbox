@@ -3045,6 +3045,17 @@ static unsigned int vkd3d_door_scan_spirv(const struct vkd3d_shader_code *code, 
     return found;
 }
 
+/* A freshly written stage that names any of the door's samplers carries that in its meta, which the pipeline cache
+ * keeps with the stage, so that a cached copy of it is not made from its module identifier alone. */
+static void vkd3d_door_mark_spirv(struct vkd3d_shader_code *spirv_code)
+{
+    uint64_t *found = NULL;
+
+    if (spirv_code->size && vkd3d_door_scan_spirv(spirv_code, &found))
+        spirv_code->meta.flags |= VKD3D_SHADER_META_FLAG_USES_DOOR_SAMPLERS;
+    vkd3d_free(found);
+}
+
 /* The stage's mappings with the door's samplers added, when its shader names any; otherwise the root signature's. */
 static const void *vkd3d_door_stage_mapping_info(struct d3d12_pipeline_state *state,
         const struct vkd3d_shader_code *spirv_code)
@@ -3267,6 +3278,18 @@ static HRESULT vkd3d_load_spirv_from_cached_state(struct d3d12_device *device,
         return E_FAIL;
 
     hr = vkd3d_get_cached_spirv_code_from_d3d12_desc(cached_state, stage, spirv_code, identifier);
+
+    /* vkd3d-xbox: a stage with the door's samplers is only taken from the cache with its SPIR-V, since their mapping
+     * is read from it when the pipeline is made; a module identifier alone would leave the samplers unmapped. Without
+     * the SPIR-V the stage is written again from its bytecode. */
+    if (SUCCEEDED(hr) && !spirv_code->size && (spirv_code->meta.flags & VKD3D_SHADER_META_FLAG_USES_DOOR_SAMPLERS))
+    {
+        vkd3d_shader_free_shader_code(spirv_code);
+        memset(spirv_code, 0, sizeof(*spirv_code));
+        identifier->identifierSize = 0;
+        identifier->pIdentifier = NULL;
+        hr = E_FAIL;
+    }
 
     if (VKD3D_CONFIG_FLAG_IS_SET(PIPELINE_LIBRARY_LOG))
     {
@@ -3543,6 +3566,8 @@ static HRESULT vkd3d_compile_shader_stage(struct d3d12_pipeline_state *state, st
             return hresult_from_vkd3d_result(ret);
         }
         TRACE("Called vkd3d_shader_compile_dxbc.\n");
+
+        vkd3d_door_mark_spirv(spirv_code);
 
         if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
         {
