@@ -9806,8 +9806,21 @@ static HRESULT d3d12_descriptor_heap_create_descriptor_heap(struct d3d12_descrip
         }
     }
 
-    if (device->xbox_heap_memory.allocate && (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
-        return d3d12_descriptor_heap_create_on_library_memory(descriptor_heap, alloc_size);
+    /* vkd3d-xbox: every heap of the caller's lies on the memory library's memory, whether shaders see it or not
+     * (ExCorvus, 2026-12-03: the heaps are not sorted). Until then only the heaps shaders see did; the others were
+     * kept in vkd3d's own memory, a second time. The one case that cannot: a resource heap shaders do not see on a
+     * device that keeps its own notes behind the slots (no packed metadata), for which the caller's request for
+     * exactly the slots has no room. */
+    if (device->xbox_heap_memory.allocate)
+    {
+        if ((descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) ||
+                descriptor_heap->desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER ||
+                device->bindless_state.packed_metadata_offset != 0)
+            return d3d12_descriptor_heap_create_on_library_memory(descriptor_heap, alloc_size);
+        INFO("vkd3d-xbox: descriptor heap type %u (%u descriptors, flags %#x) stays in vkd3d's own memory: this device "
+                "keeps notes behind the slots of a resource heap shaders do not see.\n",
+                descriptor_heap->desc.Type, descriptor_heap->desc.NumDescriptors, descriptor_heap->desc.Flags);
+    }
 
     if (descriptor_heap->desc.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
     {
@@ -10949,6 +10962,31 @@ HRESULT d3d12_descriptor_heap_create(struct d3d12_device *device,
     else
     {
         object->cpu_va.ptr = (SIZE_T)object->descriptors;
+        /* vkd3d-xbox: a render-target or depth heap lies on the memory library's memory too, like every other heap
+         * of the caller's: its 32-byte views are written where the caller sees them. Nothing is cleared: the memory
+         * is the library's. */
+        if (device->xbox_heap_memory.allocate && desc->NumDescriptors)
+        {
+            const VkDeviceSize bytes = (VkDeviceSize)desc->NumDescriptors * sizeof(struct d3d12_rtv_desc);
+            uint8_t *memory = device->xbox_heap_memory.allocate(device->xbox_heap_memory.context, bytes,
+                    (uint32_t)desc->Type, (uint32_t)desc->Flags);
+            if (memory && !((SIZE_T)memory & (D3D12_DESC_ALIGNMENT - 1)))
+            {
+                object->descriptor_buffer.from_memory_library = true;
+                object->descriptor_buffer.host_allocation = memory;
+                object->descriptor_buffer.size = bytes;
+                object->cpu_va.ptr = (SIZE_T)memory;
+                INFO("vkd3d-xbox: descriptor heap type %u (%u descriptors, flags %#x) on the memory library's memory "
+                        "%p, %"PRIu64" bytes.\n", desc->Type, desc->NumDescriptors, desc->Flags, (void *)memory, bytes);
+            }
+            else
+            {
+                if (memory && device->xbox_heap_memory.release)
+                    device->xbox_heap_memory.release(device->xbox_heap_memory.context, memory);
+                ERR("vkd3d-xbox: the memory library gave no usable memory for a descriptor heap of type %u "
+                        "(%"PRIu64" bytes); it stays in vkd3d's own memory.\n", desc->Type, bytes);
+            }
+        }
     }
 
     d3d12_descriptor_heap_init_descriptors(object);
