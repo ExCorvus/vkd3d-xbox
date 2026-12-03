@@ -2471,6 +2471,10 @@ struct d3d12_pipeline_state
     bool pso_is_loaded_from_cached_blob;
     bool pso_is_fully_dynamic;
 
+    /* vkd3d-xbox: the descriptor mappings of the stages whose shaders use samplers the door built from fixed words
+     * of the program's code (state.c, the door's samplers), kept until the state is destroyed. */
+    struct vkd3d_door_stage_mappings *door_mappings;
+
     struct vkd3d_private_store private_store;
     struct d3d_destruction_notifier destruction_notifier;
 

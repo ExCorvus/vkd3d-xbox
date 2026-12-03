@@ -1282,6 +1282,10 @@ enum
      * so the numbering scheme is sound. */
     VKD3D_SHADER_LOCAL_TABLES_VIRTUAL_DESCRIPTOR_SET_BASE = 200,
 
+    /* vkd3d-xbox: the door's samplers built from fixed words of the program's code. The set number's low 30 bits
+     * and the binding's 31 carry the sampler (libs/vkd3d/state.c, the door's samplers). */
+    VKD3D_SHADER_DOOR_SAMPLERS_VIRTUAL_DESCRIPTOR_SET_BASE = 0x40000000,
+
     /* Bindings within GLOBAL_HEAP set */
     VKD3D_SHADER_GLOBAL_HEAP_BINDING = 0,
 

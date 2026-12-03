@@ -409,6 +409,19 @@ static dxil_spv_bool dxil_sampler_remap(void *userdata, const dxil_spv_d3d_bindi
                                         dxil_spv_vulkan_binding *vk_binding)
 {
     const struct vkd3d_dxil_remap_userdata *remap = userdata;
+
+    /* vkd3d-xbox: a sampler the door made from four fixed words of the program's code (dxil-spirv, the door's
+     * fixed_sampler_handle). Its space has bit 30 set and bit 31 clear and carries, with the register number, what
+     * the words say. It lands in a descriptor set of its own, the same number, and the register number as the
+     * binding; the pipeline builds that sampler into the shader (libs/vkd3d/state.c, the door's samplers). */
+    if ((d3d_binding->register_space & 0xc0000000u) == VKD3D_SHADER_DOOR_SAMPLERS_VIRTUAL_DESCRIPTOR_SET_BASE)
+    {
+        memset(vk_binding, 0, sizeof(*vk_binding));
+        vk_binding->set = d3d_binding->register_space;
+        vk_binding->binding = d3d_binding->register_index;
+        return DXIL_SPV_TRUE;
+    }
+
     return dxil_remap(remap, VKD3D_SHADER_DESCRIPTOR_TYPE_SAMPLER,
             d3d_binding, vk_binding, VKD3D_SHADER_BINDING_FLAG_IMAGE);
 }

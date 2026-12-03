@@ -2880,6 +2880,222 @@ fail:
     return NULL;
 }
 
+/* vkd3d-xbox: the door's samplers. A sampler the program builds in its shader's code from four fixed words is
+ * written by the door (dxil-spirv, fixed_sampler_handle) as a sampler in a descriptor set of its own: the set number
+ * VKD3D_SHADER_DOOR_SAMPLERS_VIRTUAL_DESCRIPTOR_SET_BASE plus 30 bits, and the binding 31 bits, together the sampler's
+ * 61 bits as the door packs them. Here the stage's SPIR-V is read for those sets, and each such sampler is built
+ * into the shader the way a root signature's fixed samplers are (an embedded sampler of the descriptor heap's
+ * mapping), next to the root signature's own mappings. ExCorvus, 2026-12-03: "we need to translate these things";
+ * "Yes, build it". */
+struct vkd3d_door_sampler
+{
+    VkSamplerCreateInfo info;
+    VkSamplerReductionModeCreateInfo reduction;
+};
+
+struct vkd3d_door_stage_mappings
+{
+    VkShaderDescriptorSetAndBindingMappingInfoEXT info;
+    VkDescriptorSetAndBindingMappingEXT *mappings;
+    struct vkd3d_door_sampler *samplers;
+    struct vkd3d_door_stage_mappings *next;
+};
+
+static void vkd3d_door_free_mappings(struct d3d12_pipeline_state *state)
+{
+    struct vkd3d_door_stage_mappings *m = state->door_mappings, *next;
+
+    while (m)
+    {
+        next = m->next;
+        vkd3d_free(m->mappings);
+        vkd3d_free(m->samplers);
+        vkd3d_free(m);
+        m = next;
+    }
+    state->door_mappings = NULL;
+}
+
+/* The card's address modes (the door rejects 5 and 7, mirror once up to a border). */
+static VkSamplerAddressMode vkd3d_door_address_mode(uint32_t mode)
+{
+    switch (mode)
+    {
+        case 0: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        case 1: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+        case 2: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        case 3: return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+        default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    }
+}
+
+static void vkd3d_door_sampler_from_bits(uint64_t p, struct vkd3d_door_sampler *s)
+{
+    uint32_t aniso = (p >> 9) & 7, func = (p >> 12) & 7, compare = (p >> 15) & 1, mode = (p >> 16) & 3;
+    uint32_t mag = (p >> 18) & 3, min = (p >> 20) & 3, mip = (p >> 22) & 3, border = (p >> 24) & 3;
+    uint32_t min_lod = (p >> 26) & 0xfff, max_lod = (p >> 38) & 0xfff;
+    int32_t bias = (int32_t)((uint32_t)(p >> 50) << 21) >> 21; /* 11 bits, signed, 5 fraction bits */
+
+    memset(s, 0, sizeof(*s));
+    s->info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    s->info.magFilter = (mag & 1) || (mag & 2) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    s->info.minFilter = (min & 1) || (min & 2) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    if (mag == 2 && !aniso)
+        s->info.magFilter = VK_FILTER_NEAREST;
+    if (min == 2 && !aniso)
+        s->info.minFilter = VK_FILTER_NEAREST;
+    s->info.mipmapMode = mip == 2 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    s->info.addressModeU = vkd3d_door_address_mode(p & 7);
+    s->info.addressModeV = vkd3d_door_address_mode((p >> 3) & 7);
+    s->info.addressModeW = vkd3d_door_address_mode((p >> 6) & 7);
+    s->info.mipLodBias = (float)bias / 32.0f;
+    s->info.anisotropyEnable = ((mag | min) & 2) && aniso ? VK_TRUE : VK_FALSE;
+    s->info.maxAnisotropy = (float)(1u << aniso);
+    s->info.compareEnable = compare ? VK_TRUE : VK_FALSE;
+    s->info.compareOp = (VkCompareOp)func; /* the card's order is Vulkan's: never, less, equal, ... always */
+    if (mip == 0)
+    {
+        /* No levels: the top level only. */
+        s->info.minLod = 0.0f;
+        s->info.maxLod = 0.25f;
+    }
+    else
+    {
+        s->info.minLod = (float)min_lod / 256.0f;
+        s->info.maxLod = (float)max_lod / 256.0f;
+    }
+    s->info.borderColor = border == 2 ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE :
+            border == 1 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    s->info.unnormalizedCoordinates = VK_FALSE;
+
+    if (mode == 1 || mode == 2)
+    {
+        s->reduction.sType = VK_STRUCTURE_TYPE_SAMPLER_REDUCTION_MODE_CREATE_INFO;
+        s->reduction.reductionMode = mode == 1 ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_MAX;
+        s->info.pNext = &s->reduction;
+    }
+}
+
+/* The door's samplers a stage's SPIR-V names: each decorated variable whose descriptor set lies in the door's range,
+ * with its binding, as the 62 bits; each sampler once. */
+static unsigned int vkd3d_door_scan_spirv(const struct vkd3d_shader_code *code, uint64_t **out)
+{
+    const uint32_t *w = code->code;
+    size_t count = code->size / sizeof(uint32_t), i = 5, j;
+    uint32_t *set_ids = NULL, *sets = NULL, *bind_ids = NULL, *binds = NULL;
+    size_t set_ids_size = 0, sets_size = 0, set_count = 0, bind_ids_size = 0, binds_size = 0, bind_count = 0, out_size = 0;
+    unsigned int found = 0, k;
+
+    *out = NULL;
+    if (!w || count < 5)
+        return 0;
+
+    while (i < count)
+    {
+        uint32_t length = w[i] >> 16, op = w[i] & 0xffff;
+
+        if (!length || i + length > count)
+            break;
+        if (op == 71 /* OpDecorate */ && length >= 4)
+        {
+            if (w[i + 2] == 34 /* DescriptorSet */ && (w[i + 3] & 0xc0000000u) == VKD3D_SHADER_DOOR_SAMPLERS_VIRTUAL_DESCRIPTOR_SET_BASE)
+            {
+                if (vkd3d_array_reserve((void **)&set_ids, &set_ids_size, set_count + 1, sizeof(*set_ids)) &&
+                        vkd3d_array_reserve((void **)&sets, &sets_size, set_count + 1, sizeof(*sets)))
+                {
+                    set_ids[set_count] = w[i + 1];
+                    sets[set_count++] = w[i + 3];
+                }
+            }
+            else if (w[i + 2] == 33 /* Binding */)
+            {
+                if (vkd3d_array_reserve((void **)&bind_ids, &bind_ids_size, bind_count + 1, sizeof(*bind_ids)) &&
+                        vkd3d_array_reserve((void **)&binds, &binds_size, bind_count + 1, sizeof(*binds)))
+                {
+                    bind_ids[bind_count] = w[i + 1];
+                    binds[bind_count++] = w[i + 3];
+                }
+            }
+        }
+        i += length;
+    }
+
+    for (i = 0; i < set_count; i++)
+    {
+        for (j = 0; j < bind_count; j++)
+        {
+            if (bind_ids[j] == set_ids[i])
+            {
+                uint64_t p = ((uint64_t)(sets[i] & 0x3fffffffu) << 31) | (binds[j] & 0x7fffffffu);
+                bool known = false;
+
+                for (k = 0; k < found; k++)
+                    known = known || (*out)[k] == p;
+                if (!known && vkd3d_array_reserve((void **)out, &out_size, found + 1, sizeof(**out)))
+                    (*out)[found++] = p;
+                break;
+            }
+        }
+    }
+
+    vkd3d_free(set_ids);
+    vkd3d_free(sets);
+    vkd3d_free(bind_ids);
+    vkd3d_free(binds);
+    return found;
+}
+
+/* The stage's mappings with the door's samplers added, when its shader names any; otherwise the root signature's. */
+static const void *vkd3d_door_stage_mapping_info(struct d3d12_pipeline_state *state,
+        const struct vkd3d_shader_code *spirv_code)
+{
+    const VkShaderDescriptorSetAndBindingMappingInfoEXT *root = &state->root_signature->heap.mapping_info;
+    struct vkd3d_door_stage_mappings *m;
+    uint64_t *found = NULL;
+    unsigned int count, i;
+
+    if (!spirv_code->size || !(count = vkd3d_door_scan_spirv(spirv_code, &found)))
+        return root;
+
+    if (!(m = vkd3d_calloc(1, sizeof(*m))) ||
+            !(m->mappings = vkd3d_calloc(root->mappingCount + count, sizeof(*m->mappings))) ||
+            !(m->samplers = vkd3d_calloc(count, sizeof(*m->samplers))))
+    {
+        if (m)
+        {
+            vkd3d_free(m->mappings);
+            vkd3d_free(m);
+        }
+        vkd3d_free(found);
+        return root;
+    }
+
+    if (root->mappingCount)
+        memcpy(m->mappings, root->pMappings, root->mappingCount * sizeof(*m->mappings));
+
+    for (i = 0; i < count; i++)
+    {
+        VkDescriptorSetAndBindingMappingEXT *mapping = &m->mappings[root->mappingCount + i];
+
+        vkd3d_door_sampler_from_bits(found[i], &m->samplers[i]);
+        mapping->sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT;
+        mapping->descriptorSet = VKD3D_SHADER_DOOR_SAMPLERS_VIRTUAL_DESCRIPTOR_SET_BASE | (uint32_t)(found[i] >> 31);
+        mapping->firstBinding = (uint32_t)found[i] & 0x7fffffffu;
+        mapping->bindingCount = 1;
+        mapping->resourceMask = VK_SPIRV_RESOURCE_TYPE_SAMPLER_BIT_EXT;
+        mapping->source = VK_DESCRIPTOR_MAPPING_SOURCE_HEAP_WITH_CONSTANT_OFFSET_EXT;
+        mapping->sourceData.constantOffset.pEmbeddedSampler = &m->samplers[i].info;
+    }
+
+    m->info.sType = VK_STRUCTURE_TYPE_SHADER_DESCRIPTOR_SET_AND_BINDING_MAPPING_INFO_EXT;
+    m->info.mappingCount = root->mappingCount + count;
+    m->info.pMappings = m->mappings;
+    m->next = state->door_mappings;
+    state->door_mappings = m;
+    vkd3d_free(found);
+    return &m->info;
+}
+
 void d3d12_pipeline_state_dec_ref(struct d3d12_pipeline_state *state)
 {
     struct d3d12_device *device = state->device;
@@ -2893,6 +3109,7 @@ void d3d12_pipeline_state_dec_ref(struct d3d12_pipeline_state *state)
 
         d3d12_pipeline_state_free_spirv_code(state);
         d3d12_pipeline_state_free_spirv_code_debug(state);
+        vkd3d_door_free_mappings(state);
         if (d3d12_pipeline_state_is_graphics(state))
             d3d12_pipeline_state_destroy_graphics(state, device);
         else if (d3d12_pipeline_state_is_compute(state))
@@ -3179,7 +3396,7 @@ static HRESULT vkd3d_setup_shader_stage(struct d3d12_pipeline_state *state, stru
     bool override_subgroup_size = false;
 
     stage_desc->sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stage_desc->pNext = d3d12_device_use_descriptor_heap(device) ? &state->root_signature->heap.mapping_info : NULL;
+    stage_desc->pNext = d3d12_device_use_descriptor_heap(device) ? vkd3d_door_stage_mapping_info(state, spirv_code) : NULL;
     stage_desc->flags = 0;
     stage_desc->stage = stage;
     stage_desc->pName = "main";
