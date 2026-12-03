@@ -1360,6 +1360,20 @@ HRESULT WINAPI DLLEXPORT vkd3d_xbox_set_descriptor_heap_memory(ID3D12Device *dev
     return vkd3d_xbox_set_heap_memory(device, allocate, release, context);
 }
 
+/* vkd3d-xbox: the card's matrix kinds and this device's AMD shader abilities (libs/vkd3d/device.c). */
+HRESULT vkd3d_xbox_get_wave_matrix_properties(ID3D12Device *device, uint32_t *count, void *out);
+BOOL vkd3d_xbox_device_supports_ags_extension(ID3D12Device *device, uint32_t extension);
+
+HRESULT WINAPI DLLEXPORT vkd3d_xbox_wave_matrix_properties(ID3D12Device *device, uint32_t *count, void *out)
+{
+    return vkd3d_xbox_get_wave_matrix_properties(device, count, out);
+}
+
+BOOL WINAPI DLLEXPORT vkd3d_xbox_supports_ags_extension(ID3D12Device *device, uint32_t extension)
+{
+    return vkd3d_xbox_device_supports_ags_extension(device, extension);
+}
+
 /* vkd3d-xbox: a texture in rows on memory the caller already has (libs/vkd3d/resource.c). */
 HRESULT vkd3d_xbox_create_texture_on_memory(ID3D12Device *device, const D3D12_RESOURCE_DESC1 *desc,
         void *address, D3D12_RESOURCE_STATES initial_state, REFIID riid, void **resource);

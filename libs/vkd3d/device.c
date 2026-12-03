@@ -11399,6 +11399,104 @@ struct vkd3d_instance *vkd3d_instance_from_device(ID3D12Device *device)
     return d3d12_device->vkd3d_instance;
 }
 
+/* vkd3d-xbox: the card's own answer to "which matrices can you multiply", for whoever is asked that in the driver
+ * library's place: the Vulkan driver's cooperative-matrix kinds as this device has them switched on, one entry each
+ * (the three sizes; the number types of the two inputs, of what is added to and of the result, in the Vulkan
+ * numbering with the two 8-bit floats as 11 and 12; whether the adding saturates). Kinds for a whole subgroup only.
+ * With `out` NULL only the count is given; otherwise up to *count entries are written and *count is what was written.
+ * A device that has the ability switched off has no kinds. Nothing is decided here: it is the driver's list. */
+struct vkd3d_xbox_wave_matrix
+{
+    uint64_t m, n, k;
+    int32_t a_type, b_type, c_type, result_type;
+    uint32_t saturating;
+};
+
+static int32_t vkd3d_xbox_wave_matrix_type(VkComponentTypeKHR type)
+{
+    if (type <= VK_COMPONENT_TYPE_UINT64_KHR)
+        return (int32_t)type;
+    if (type == VK_COMPONENT_TYPE_FLOAT8_E4M3_EXT)
+        return 11;
+    if (type == VK_COMPONENT_TYPE_FLOAT8_E5M2_EXT)
+        return 12;
+    return -1;
+}
+
+HRESULT vkd3d_xbox_get_wave_matrix_properties(ID3D12Device *iface, uint32_t *count, struct vkd3d_xbox_wave_matrix *out)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device((d3d12_device_iface *)iface);
+    const struct vkd3d_vk_instance_procs *vk_procs;
+    VkCooperativeMatrixPropertiesKHR *props;
+    uint32_t i, vk_count = 0, written = 0;
+
+    if (!device || !count)
+        return E_INVALIDARG;
+    vk_procs = &device->vkd3d_instance->vk_procs;
+
+    if (!device->device_info.cooperative_matrix_features.cooperativeMatrix)
+    {
+        *count = 0;
+        return S_OK;
+    }
+    if (VK_CALL(vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(device->vk_physical_device, &vk_count, NULL)) != VK_SUCCESS)
+        return E_FAIL;
+    if (!(props = vkd3d_calloc(vk_count ? vk_count : 1, sizeof(*props))))
+        return E_OUTOFMEMORY;
+    for (i = 0; i < vk_count; i++)
+        props[i].sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+    if (VK_CALL(vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(device->vk_physical_device, &vk_count, props)) != VK_SUCCESS)
+    {
+        vkd3d_free(props);
+        return E_FAIL;
+    }
+    for (i = 0; i < vk_count; i++)
+    {
+        const VkCooperativeMatrixPropertiesKHR *p = &props[i];
+        const int32_t a = vkd3d_xbox_wave_matrix_type(p->AType), b = vkd3d_xbox_wave_matrix_type(p->BType);
+        const int32_t c = vkd3d_xbox_wave_matrix_type(p->CType), r = vkd3d_xbox_wave_matrix_type(p->ResultType);
+        if (p->scope != VK_SCOPE_SUBGROUP_KHR || a < 0 || b < 0 || c < 0 || r < 0)
+            continue;
+        if (!device->device_info.shader_float8_features.shaderFloat8CooperativeMatrix &&
+                (a >= 11 || b >= 11 || c >= 11 || r >= 11))
+            continue;
+        if (out && written < *count)
+        {
+            out[written].m = p->MSize;
+            out[written].n = p->NSize;
+            out[written].k = p->KSize;
+            out[written].a_type = a;
+            out[written].b_type = b;
+            out[written].c_type = c;
+            out[written].result_type = r;
+            out[written].saturating = p->saturatingAccumulation ? 1 : 0;
+        }
+        if (!out || written < *count)
+            written++;
+    }
+    vkd3d_free(props);
+    *count = written;
+    return S_OK;
+}
+
+/* vkd3d-xbox: this device's own answer to "do you have this AMD shader ability" (ID3D12DeviceExt3's
+ * SupportsAGSExtension), for whoever is asked in the driver library's place. */
+BOOL vkd3d_xbox_device_supports_ags_extension(ID3D12Device *iface, uint32_t extension)
+{
+    struct d3d12_device *device = impl_from_ID3D12Device((d3d12_device_iface *)iface);
+    ID3D12DeviceExt3 *ext = NULL;
+    BOOL answer = FALSE;
+
+    if (!device)
+        return FALSE;
+    if (SUCCEEDED(ID3D12Device_QueryInterface(iface, &IID_ID3D12DeviceExt3, (void **)&ext)) && ext)
+    {
+        answer = ID3D12DeviceExt3_SupportsAGSExtension(ext, (D3D12_AGS_EXTENSION)extension);
+        ID3D12DeviceExt3_Release(ext);
+    }
+    return answer;
+}
+
 /* vkd3d-xbox: hand vkd3d the caller's memory library for descriptor heaps (struct vkd3d_xbox_heap_memory). Only on
  * the descriptor heap path (VK_EXT_descriptor_heap): there a heap shaders see is plain memory the GPU reads. */
 HRESULT vkd3d_xbox_set_heap_memory(ID3D12Device *iface, vkd3d_xbox_heap_allocate_fn allocate,

@@ -5,4 +5,6 @@ EXPORTS
     vkd3d_xbox_set_descriptor_heap_memory
     vkd3d_xbox_texture_on_memory
     vkd3d_xbox_texture_on_heap
+    vkd3d_xbox_wave_matrix_properties
+    vkd3d_xbox_supports_ags_extension
     D3D12SDKVersion DATA PRIVATE
